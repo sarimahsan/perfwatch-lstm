@@ -190,5 +190,3 @@ Pull requests are welcome! Areas for improvement:
 ---
 
 > 💡 **Pro Tip:** For real-time monitoring, buffer incoming 200ms counter dumps in your web app or agent. Once `len(buffer) == 5`, send to `/predict`, then `buffer.pop(0)` to maintain a rolling window.
-
-**Made with ❤️ for secure cloud infrastructure.** 🌐🔐
