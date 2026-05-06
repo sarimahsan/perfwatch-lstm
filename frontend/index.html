@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ShieldVM Attack Detector</title>
+  <style>
+    :root { 
+      --bg: #0f172a; --card: #1e293b; --input-bg: #0b1120; 
+      --text: #e2e8f0; --text-muted: #94a3b8; --border: #334155;
+      --accent: #3b82f6; --success: #10b981; --danger: #ef4444; --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 2rem; }
+    .container { max-width: 1200px; margin: 0 auto; }
+    h1 { text-align: center; margin-bottom: 1rem; }
+    .controls { display: flex; gap: 0.8rem; justify-content: center; align-items: center; margin-bottom: 1.5rem; flex-wrap: wrap; }
+    button { background: var(--accent); color: white; border: none; padding: 0.6rem 1.2rem; border-radius: 6px; cursor: pointer; font-weight: 500; transition: 0.2s; }
+    button:hover:not(:disabled) { opacity: 0.9; }
+    button.secondary { background: var(--border); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.full { width: 100%; padding: 1rem; font-size: 1.1rem; margin-top: 1rem; }
+    select { background: var(--input-bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 0.6rem; }
+    
+    .windows-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
+    .window-card { background: var(--card); padding: 1rem; border-radius: 8px; border: 1px solid var(--border); }
+    .window-card h3 { margin: 0 0 0.8rem 0; font-size: 0.95rem; color: var(--accent); display: flex; justify-content: space-between; }
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
+    label { display: flex; flex-direction: column; font-size: 0.75rem; color: var(--text-muted); }
+    input, select { background: var(--input-bg); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 0.45rem; font-size: 0.85rem; transition: 0.2s; }
+    input:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.3); }
+    .result-box { background: var(--card); padding: 1.5rem; border-radius: 8px; text-align: center; display: none; margin-top: 1rem; border: 2px solid transparent; transition: 0.3s; }
+    .result-box.safe { border-color: var(--success); color: var(--success); }
+    .result-box.attack { border-color: var(--danger); color: var(--danger); }
+    .result-box h2 { margin: 0 0 0.3rem 0; font-size: 1.5rem; }
+    .confidence { font-size: 0.9rem; color: var(--text-muted); }
+    .hint { font-size: 0.8rem; color: var(--text-muted); text-align: center; margin-bottom: 0.5rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>🛡️ ShieldVM Attack Detector</h1>
+    <p class="hint">Enter performance counters for the last 5 consecutive 200ms windows (oldest → newest)</p>
+    
+    <div class="controls">
+      <select id="testMode">
+        <option value="safe">🟢 SAFE Scenario</option>
+        <option value="attack">🔴 ATTACK Scenario</option>
+        <option value="random">🎲 Random Mix</option>
+      </select>
+      <button onclick="autofillData()">📋 Autofill Test Data</button>
+      <button class="secondary" onclick="clearForm()">🗑️ Clear</button>
+    </div>
+
+    <form id="predictForm">
+      <div class="windows-grid" id="windowsContainer"></div>
+      <button type="submit" id="submitBtn" class="full">🔍 Run Prediction</button>
+    </form>
+
+    <div id="result" class="result-box">
+      <h2 id="predictionText"></h2>
+      <div class="confidence" id="confidenceText"></div>
+    </div>
+  </div>
+
+  <script>
+    const FIELDS = [
+      { name: 'workload_type', type: 'select', label: 'Workload Type', options: ['idle', 'web_server', 'db_queries'] },
+      { name: 'llc_load_misses', type: 'number', label: 'LLC Load Misses' },
+      { name: 'cache_references', type: 'number', label: 'Cache References' },
+      { name: 'branch_misses', type: 'number', label: 'Branch Misses' },
+      { name: 'instructions', type: 'number', label: 'Instructions' },
+      { name: 'cycles', type: 'number', label: 'Cycles' },
+      { name: 'mem_loads', type: 'number', label: 'Mem Loads' },
+      { name: 'llc_miss_rate_change', type: 'number', label: 'LLC Miss Rate Δ', step: 0.0001 },
+      { name: 'cache_ref_rate_change', type: 'number', label: 'Cache Ref Rate Δ', step: 0.0001 },
+      { name: 'llc_mean_5w', type: 'number', label: 'LLC Mean (5w)' },
+      { name: 'llc_std_5w', type: 'number', label: 'LLC Std (5w)' },
+      { name: 'cache_mean_5w', type: 'number', label: 'Cache Mean (5w)' }
+    ];
+
+    // Realistic ranges extracted directly from your dataset sample
+    const PROFILES = {
+      safe: {
+        llc_load_misses: [994, 1489], cache_references: [36912, 47043], branch_misses: [753, 884],
+        instructions: [917310, 1846963], cycles: [1153638, 2985685], mem_loads: [216829, 582272],
+        llc_miss_rate_change: [-0.036, 0.031], cache_ref_rate_change: [-0.024, 0.022],
+        llc_mean_5w: [952, 1557], llc_std_5w: [24, 103], cache_mean_5w: [37246, 45853]
+      },
+      attack: {
+        llc_load_misses: [15764, 20746], cache_references: [293432, 345399], branch_misses: [896, 1008],
+        instructions: [883344, 1944185], cycles: [1075556, 2574704], mem_loads: [242001, 599487],
+        llc_miss_rate_change: [0.841, 1.434], cache_ref_rate_change: [0.723, 1.156],
+        llc_mean_5w: [16088, 20800], llc_std_5w: [436, 1578], cache_mean_5w: [284857, 350198]
+      }
+    };
+
+    const rand = (min, max, float=false) => {
+      const v = Math.random() * (max - min) + min;
+      return float ? parseFloat(v.toFixed(4)) : Math.round(v);
+    };
+
+    function generateSequence(mode) {
+      const profileKey = mode === 'random' ? (Math.random() > 0.5 ? 'safe' : 'attack') : mode;
+      const p = PROFILES[profileKey];
+      const workloads = ['idle', 'web_server', 'db_queries'];
+      
+      return Array(5).fill(null).map(() => ({
+        workload_type: workloads[Math.floor(Math.random() * 3)],
+        llc_load_misses: rand(p.llc_load_misses[0], p.llc_load_misses[1]),
+        cache_references: rand(p.cache_references[0], p.cache_references[1]),
+        branch_misses: rand(p.branch_misses[0], p.branch_misses[1]),
+        instructions: rand(p.instructions[0], p.instructions[1]),
+        cycles: rand(p.cycles[0], p.cycles[1]),
+        mem_loads: rand(p.mem_loads[0], p.mem_loads[1]),
+        llc_miss_rate_change: rand(p.llc_miss_rate_change[0], p.llc_miss_rate_change[1], true),
+        cache_ref_rate_change: rand(p.cache_ref_rate_change[0], p.cache_ref_rate_change[1], true),
+        llc_mean_5w: rand(p.llc_mean_5w[0], p.llc_mean_5w[1]),
+        llc_std_5w: rand(p.llc_std_5w[0], p.llc_std_5w[1]),
+        cache_mean_5w: rand(p.cache_mean_5w[0], p.cache_mean_5w[1])
+      }));
+    }
+
+    function buildForm() {
+      const container = document.getElementById('windowsContainer');
+      container.innerHTML = '';
+      for (let i = 1; i <= 5; i++) {
+        const card = document.createElement('div');
+        card.className = 'window-card';
+        card.innerHTML = `<h3>Window ${i} <span style="font-size:0.7em; color:var(--text-muted)">${i===1?'(Oldest)':i===5?'(Newest)':''}</span></h3><div class="form-grid" id="window-${i}"></div>`;
+        container.appendChild(card);
+        const grid = document.getElementById(`window-${i}`);
+        FIELDS.forEach(f => {
+          const label = document.createElement('label');
+          label.innerHTML = `<span>${f.label}</span>`;
+          let input;
+          if (f.type === 'select') {
+            input = document.createElement('select');
+            input.name = f.name; input.required = true;
+            f.options.forEach(opt => { const o = document.createElement('option'); o.value = opt; o.textContent = opt; input.appendChild(o); });
+          } else {
+            input = document.createElement('input');
+            input.type = f.type; input.name = f.name; input.step = f.step || 1; input.required = true;
+          }
+          label.appendChild(input); grid.appendChild(label);
+        });
+      }
+    }
+
+    function autofillData() {
+      const mode = document.getElementById('testMode').value;
+      const seq = generateSequence(mode);
+      for (let i = 1; i <= 5; i++) {
+        const grid = document.getElementById(`window-${i}`);
+        Object.entries(seq[i-1]).forEach(([key, val]) => grid.querySelector(`[name="${key}"]`).value = val);
+      }
+      document.getElementById('result').style.display = 'none';
+    }
+
+    function clearForm() {
+      document.querySelectorAll('input, select').forEach(el => el.value = '');
+      document.getElementById('result').style.display = 'none';
+    }
+
+    document.getElementById('predictForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById('submitBtn');
+      const resBox = document.getElementById('result');
+      btn.disabled = true; btn.textContent = '⏳ Processing...';
+      resBox.style.display = 'none';
+
+      try {
+        const sequence = [];
+        for (let i = 1; i <= 5; i++) {
+          const grid = document.getElementById(`window-${i}`);
+          const row = {};
+          FIELDS.forEach(f => row[f.name] = f.type === 'number' ? parseFloat(grid.querySelector(`[name="${f.name}"]`).value) : grid.querySelector(`[name="${f.name}"]`).value);
+          sequence.push(row);
+        }
+        if (sequence.some(r => Object.values(r).some(v => v === '' || (typeof v === 'number' && isNaN(v))))) throw new Error("All fields required");
+
+        const response = await fetch('http://localhost:8000/predict', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sequence })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || 'Backend failed');
+
+        const isSafe = data.prediction === 'SAFE';
+        resBox.className = `result-box ${isSafe ? 'safe' : 'attack'}`;
+        document.getElementById('predictionText').textContent = `🟢 ${data.prediction}`;
+        document.getElementById('confidenceText').textContent = `Confidence: ${(data.confidence * 100).toFixed(1)}%`;
+        resBox.style.display = 'block';
+      } catch (err) {
+        resBox.className = 'result-box'; resBox.style.border = '2px solid var(--danger)';
+        document.getElementById('predictionText').textContent = `❌ ${err.message}`;
+        document.getElementById('confidenceText').textContent = ''; resBox.style.display = 'block';
+      } finally {
+        btn.disabled = false; btn.textContent = '🔍 Run Prediction';
+      }
+    });
+
+    buildForm();
+  </script>
+</body>
+</html>
